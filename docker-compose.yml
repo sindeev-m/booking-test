@@ -1,0 +1,165 @@
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: booking-db
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: booking
+    ports:
+      - "5432:5432"
+    volumes:
+      - booking-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - booking-network
+
+  rabbitmq:
+    image: rabbitmq:3-management-alpine
+    container_name: rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - booking-network
+
+  # Миграции для bookings-service
+  bookings-migrations:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: base
+    container_name: bookings-migrations
+    command: sh -c "npm run migration:bookings:run"
+    environment:
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_USERNAME: postgres
+      DB_PASSWORD: postgres
+      DB_DATABASE: booking
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - booking-network
+    restart: "no"
+
+  # Миграции для events-service
+  events-migrations:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: base
+    container_name: events-migrations
+    command: sh -c "npm run migration:events:run"
+    environment:
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_USERNAME: postgres
+      DB_PASSWORD: postgres
+      DB_DATABASE: booking
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - booking-network
+    restart: "no"
+
+  # API Gateway
+  api-gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: api-gateway
+    command: node /app/dist/api-gateway/src/main.js
+    environment:
+      PORT: 3000
+      BOOKINGS_SERVICE_URL: http://bookings-service:3002
+    ports:
+      - "3000:3000"
+    depends_on:
+      - bookings-service
+      - events-service
+    networks:
+      - booking-network
+    restart: unless-stopped
+
+  # Bookings Service
+  bookings-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: bookings-service
+    command: node /app/dist/bookings-service/src/main.js
+    environment:
+      PORT: 3002
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_USERNAME: postgres
+      DB_PASSWORD: postgres
+      DB_DATABASE: booking
+      DB_SYNCHRONIZE: "false"
+      DB_LOGGING: "false"
+      RABBITMQ_URL: amqp://rabbitmq:5672
+    ports:
+      - "3002:3002"
+    depends_on:
+      db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      bookings-migrations:
+        condition: service_completed_successfully
+    networks:
+      - booking-network
+    restart: unless-stopped
+
+  # Events Service
+  events-service:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: events-service
+    command: node /app/dist/events-service/src/main.js
+    environment:
+      PORT: 3003
+      DB_HOST: db
+      DB_PORT: 5432
+      DB_USERNAME: postgres
+      DB_PASSWORD: postgres
+      DB_DATABASE: booking
+      DB_SYNCHRONIZE: "false"
+      DB_LOGGING: "false"
+      RABBITMQ_URL: amqp://rabbitmq:5672
+    ports:
+      - "3003:3003"
+    depends_on:
+      db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      events-migrations:
+        condition: service_completed_successfully
+    networks:
+      - booking-network
+    restart: unless-stopped
+
+volumes:
+  booking-db-data:
+  rabbitmq-data:
+
+networks:
+  booking-network:
+    driver: bridge
